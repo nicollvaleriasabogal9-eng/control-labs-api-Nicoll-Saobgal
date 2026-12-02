@@ -4,15 +4,14 @@ import apiRoutes from './routes';
 import usersRouter from './routes/users.routes';
 import environmentsRouter from './routes/ambientes.routes';
 import equipmentRouter from './routes/equipamientos.routes';
+import { requestLogger } from './middlewares/logger.middleware';
+import { globalErrorHandler } from './middlewares/errorHandler.middleware';
 
 const app = express();
 
 app.use(cors());
+app.use(requestLogger);
 app.use(express.json());
-app.use('/api/v1', apiRoutes);
-app.use('/api/v1/users', usersRouter);
-app.use('/api/v1/environments', environmentsRouter);
-app.use('/api/v1/equipment', equipmentRouter);
 
 // Health Check Endpoint
 app.get('/api/v1/health', (req: Request, res: Response) => {
@@ -22,5 +21,16 @@ app.get('/api/v1/health', (req: Request, res: Response) => {
     timestamp: new Date().toISOString()
   });
 });
+
+app.use('/api/v1', apiRoutes);
+app.use('/api/v1/users', usersRouter);
+app.use('/api/v1/environments', environmentsRouter);
+app.use('/api/v1/equipment', equipmentRouter);
+
+app.use((_req: Request, res: Response) => {
+  res.status(404).json({ success: false, error: 'Ruta no encontrada.' });
+});
+
+app.use(globalErrorHandler);
 
 export default app;
