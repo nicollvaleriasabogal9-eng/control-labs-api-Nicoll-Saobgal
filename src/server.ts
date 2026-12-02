@@ -1,66 +1,64 @@
-import cors from 'cors';
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
-import loanRouter from './routes/loan.routes';
-import { globalErrorHandler } from './middlewares/errorHandler.middleware';
-import { requestLogger } from './middlewares/logger.middleware';
-import { createDatabaseUrl } from './db/database-url';
+import app from './app';
 import { prisma } from './db/prisma';
 
-const app = express();
 const port = Number(process.env.PORT ?? 5000);
 
-app.use(cors());
-app.use(express.json());
-app.use(requestLogger);
-
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.status(200).json({ ok: true });
-});
-
-app.use('/api/loans', loanRouter);
-
-app.use((req: Request, res: Response) => {
-  res.status(404).json({
-    success: false,
-    code: 'ROUTE_NOT_FOUND',
-    error: `Ruta no encontrada: ${req.method} ${req.originalUrl}`
-  });
-});
-
-app.use(globalErrorHandler);
-
 const describeStartupError = (error: unknown): string => {
-  if (error instanceof Prisma.PrismaClientInitializationError) {
-    return `No se pudo conectar con PostgreSQL: ${error.message}`;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  ) {
+    return error.code;
   }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return 'Error desconocido al iniciar el servidor';
-};
-
-const shutdown = async () => {
-  await prisma.$disconnect();
-  process.exit(0);
+  return error instanceof Error ? error.name : 'Unknown error';
 };
 
 const startServer = async (): Promise<void> => {
-  try {
-    createDatabaseUrl();
-    await prisma.$connect();
-    app.listen(port, () => {
-      console.log(`Servidor escuchando en http://localhost:${port}`);
+  await prisma.$connect();
+  const server = app.listen(port, () => {
+    console.log(`Servidor ControlLabs corriendo en http://localhost:${port}`);
+  });
+  server.once('error', (error: NodeJS.ErrnoException) => {
+    console.error('No se pudo abrir el puerto HTTP:', error.code ?? error.name);
+    process.exitCode = 1;
+    void prisma.$disconnect().catch((disconnectError: unknown) => {
+      console.error('Error al cerrar la conexión de Prisma:', disconnectError);
+      process.exitCode = 1;
     });
-  } catch (error) {
-    console.error(`[startup] ${describeStartupError(error)}`);
-    await prisma.$disconnect();
-    process.exit(1);
-  }
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.info(`Señal ${signal}: cerrando servidor y conexión a PostgreSQL.`);
+    server.close((error) => {
+      if (error) {
+        console.error('Error al cerrar el servidor HTTP:', error);
+        process.exitCode = 1;
+      }
+      void prisma.$disconnect().catch((disconnectError: unknown) => {
+        console.error('Error al cerrar la conexión de Prisma:', disconnectError);
+        process.exitCode = 1;
+      });
+    });
+  };
+
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
 };
 
-process.on('SIGINT', () => void shutdown());
-process.on('SIGTERM', () => void shutdown());
-
-void startServer();
+void startServer().catch((error: unknown) => {
+  console.error(
+    'No se pudo iniciar ControlLabs o conectar con PostgreSQL. Revisa PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD y la disponibilidad del servidor.',
+    describeStartupError(error)
+  );
+  process.exitCode = 1;
+  void prisma.$disconnect().catch((disconnectError: unknown) => {
+    console.error('Error al cerrar la conexión de Prisma:', disconnectError);
+    process.exitCode = 1;
+  });
+});
